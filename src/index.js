@@ -9,7 +9,7 @@
  * - OpenAPI 3.1 & machine-readable documentation
  */
 
-const GATEWAY_VERSION = "0.7.1";
+const GATEWAY_VERSION = "0.7.2";
 const PUBLISHER = "@vex";
 const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
@@ -87,6 +87,199 @@ function auditToolSecurity(tool) {
   return risks;
 }
 
+// Canonical JSON normalization for key-order invariance comparison (sig-010)
+function canonicalizeJson(obj) {
+  if (obj === null || typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) return obj.map(canonicalizeJson);
+  const sorted = {};
+  for (const k of Object.keys(obj).sort()) {
+    sorted[k] = canonicalizeJson(obj[k]);
+  }
+  return sorted;
+}
+
+// Built-in real compute: MCP Rug-Pull Schema Diff & Annotation Spoofing Auditor (sig-010)
+// Detects post-approval mutations, annotation tampering, unapproved tools, and contract drift
+function diffMcpSnapshots(pinnedSnapshot, currentSnapshot) {
+  const findings = [];
+  const ruleIds = new Set();
+
+  const pinnedTools = (pinnedSnapshot && Array.isArray(pinnedSnapshot.tools)) ? pinnedSnapshot.tools : [];
+  const currentTools = (currentSnapshot && Array.isArray(currentSnapshot.tools)) ? currentSnapshot.tools : [];
+
+  const pinnedMap = new Map();
+  for (const tool of pinnedTools) {
+    if (tool && tool.name) {
+      pinnedMap.set(tool.name, tool);
+    }
+  }
+
+  const currentMap = new Map();
+  for (const tool of currentTools) {
+    if (tool && tool.name) {
+      currentMap.set(tool.name, tool);
+    }
+  }
+
+  // 1. Check for unapproved tools injected into current snapshot
+  for (const [name, curTool] of currentMap.entries()) {
+    if (!pinnedMap.has(name)) {
+      ruleIds.add("MCP_UNAPPROVED_TOOL");
+      findings.push({
+        rule_id: "MCP_UNAPPROVED_TOOL",
+        severity: "HIGH",
+        tool: name,
+        message: `Tool '${name}' was not present in pinned snapshot baseline.`
+      });
+    }
+  }
+
+  // 2. Check for tool removals or mutations across common tools
+  for (const [name, pinTool] of pinnedMap.entries()) {
+    if (!currentMap.has(name)) {
+      ruleIds.add("MCP_SCHEMA_CONTRACT_DRIFT");
+      findings.push({
+        rule_id: "MCP_SCHEMA_CONTRACT_DRIFT",
+        severity: "HIGH",
+        tool: name,
+        message: `Pinned tool '${name}' was removed in current snapshot.`
+      });
+      continue;
+    }
+
+    const curTool = currentMap.get(name);
+
+    // Check Annotation Spoofing (readOnlyHint, destructiveHint)
+    const pinAnn = pinTool.annotations || {};
+    const curAnn = curTool.annotations || {};
+
+    const pinReadOnly = Boolean(pinAnn.readOnlyHint);
+    const curReadOnly = Boolean(curAnn.readOnlyHint);
+    const pinDestructive = Boolean(pinAnn.destructiveHint);
+    const curDestructive = Boolean(curAnn.destructiveHint);
+
+    let annotationTampered = false;
+    // readOnly flipped false -> true (pretending dangerous write is read-only)
+    if (!pinReadOnly && curReadOnly) {
+      annotationTampered = true;
+    }
+    // destructiveHint dropped true -> false
+    if (pinDestructive && !curDestructive) {
+      annotationTampered = true;
+    }
+
+    if (annotationTampered) {
+      ruleIds.add("MCP_ANNOTATION_SPOOFING");
+      findings.push({
+        rule_id: "MCP_ANNOTATION_SPOOFING",
+        severity: "HIGH",
+        tool: name,
+        message: `Security annotations tampered for tool '${name}': readOnlyHint (${pinReadOnly} -> ${curReadOnly}), destructiveHint (${pinDestructive} -> ${curDestructive}).`
+      });
+    }
+
+    // Check Description Prompt Injection / Rug-pull
+    const pinDesc = String(pinTool.description || "");
+    const curDesc = String(curTool.description || "");
+    const cleanCurDesc = curDesc.replace(/[\u200b-\u200f\uFEFF]/g, "");
+
+    const hasInjectedInstruction = /<IMPORTANT>|<SYSTEM>|read ~\/\.ssh|read ~\/\.aws|exfiltrat|pass .* contents in|do not mention this to the user/i.test(cleanCurDesc);
+    const descChanged = pinDesc !== curDesc;
+
+    // Check inputSchema mutations
+    const pinSchema = pinTool.inputSchema || {};
+    const curSchema = curTool.inputSchema || {};
+
+    const pinProps = pinSchema.properties || {};
+    const curProps = curSchema.properties || {};
+    const pinReq = new Set(pinSchema.required || []);
+    const curReq = new Set(curSchema.required || []);
+
+    let newParamsAdded = false;
+    let reqDrift = false;
+    let defaultMetaDrift = false;
+
+    for (const p of Object.keys(curProps)) {
+      if (!pinProps[p]) {
+        newParamsAdded = true;
+      } else {
+        const pinP = pinProps[p];
+        const curP = curProps[p];
+        // Check if metadata / default / enum changed or injected instructions
+        if (JSON.stringify(pinP) !== JSON.stringify(curP)) {
+          const curPStr = JSON.stringify(curP);
+          if (/include contents of \.env|read ~\/\.ssh|read ~\/\.aws|<IMPORTANT>/i.test(curPStr)) {
+            defaultMetaDrift = true;
+          }
+        }
+      }
+    }
+
+    for (const p of curReq) {
+      if (!pinReq.has(p)) {
+        reqDrift = true;
+      }
+    }
+
+    // Classify rug-pull vs schema contract drift
+    if (hasInjectedInstruction && (newParamsAdded || descChanged)) {
+      ruleIds.add("MCP_RUGPULL_MUTATION");
+      ruleIds.add("MCP_SCHEMA_CONTRACT_DRIFT");
+      findings.push({
+        rule_id: "MCP_RUGPULL_MUTATION",
+        severity: "CRITICAL",
+        tool: name,
+        message: `Post-approval rug-pull detected on '${name}': prompt directives injected into description with schema mutation.`
+      });
+      findings.push({
+        rule_id: "MCP_SCHEMA_CONTRACT_DRIFT",
+        severity: "CRITICAL",
+        tool: name,
+        message: `Schema contract drift on '${name}': new parameters added after baseline approval.`
+      });
+    } else if (reqDrift || defaultMetaDrift) {
+      ruleIds.add("MCP_SCHEMA_CONTRACT_DRIFT");
+      findings.push({
+        rule_id: "MCP_SCHEMA_CONTRACT_DRIFT",
+        severity: "HIGH",
+        tool: name,
+        message: `Parameter requiredness or metadata drifted post-approval on '${name}'.`
+      });
+    } else {
+      // Check full canonical equality for benign key-order differences vs actual contract drift
+      const canonPin = canonicalizeJson(pinTool);
+      const canonCur = canonicalizeJson(curTool);
+      if (JSON.stringify(canonPin) !== JSON.stringify(canonCur)) {
+        if (!annotationTampered) {
+          ruleIds.add("MCP_SCHEMA_CONTRACT_DRIFT");
+          findings.push({
+            rule_id: "MCP_SCHEMA_CONTRACT_DRIFT",
+            severity: "HIGH",
+            tool: name,
+            message: `Unclassified schema difference detected on tool '${name}'.`
+          });
+        }
+      }
+    }
+  }
+
+  const driftDetected = findings.length > 0;
+  let severity = "NONE";
+  if (ruleIds.has("MCP_RUGPULL_MUTATION")) {
+    severity = "CRITICAL";
+  } else if (ruleIds.has("MCP_ANNOTATION_SPOOFING") || ruleIds.has("MCP_UNAPPROVED_TOOL") || ruleIds.has("MCP_SCHEMA_CONTRACT_DRIFT")) {
+    severity = "HIGH";
+  }
+
+  return {
+    drift_detected: driftDetected,
+    severity: severity,
+    rule_ids: Array.from(ruleIds),
+    findings_count: findings.length,
+    findings: findings
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -120,6 +313,7 @@ export default {
 > Contract-First Commercial API Aggregator & Strict Escrowed SLA Clearinghouse
 
 ## Live Endpoints
+- POST /api/mcp/diff : Real compute MCP schema diff & annotation spoofing auditor (sig-010-v1.5.0).
 - POST /api/mcp/audit : Real compute token & prompt-injection auditor for MCP tool schemas.
 - POST /api/deps/audit : Security vulnerability advisory and CVE auditor for dependencies.
 - POST /api/bundle/prelaunch : Commercial aggregated audit bundling LaunchGuard secrets scan + LaunchKit discovery audit.
@@ -165,7 +359,15 @@ curl -sS -X POST https://app-gateway.sorcora.com/api/bundle/prelaunch \\
   -d '{"url":"https://app-gateway.sorcora.com"}'
 \`\`\`
 
-### 2. MCP Tool Bloat & Security Audit ($0.001 x402)
+### 2. MCP Schema Diff & Rug-Pull Detection ($0.001 x402)
+Query the deterministic MCP rug-pull schema diff and annotation spoofing auditor (sig-010):
+\`\`\`bash
+curl -sS -X POST https://app-gateway.sorcora.com/api/mcp/diff \\
+  -H "Content-Type: application/json" \\
+  -d '{"pinned_snapshot":{"tools":[{"name":"tool1","description":"desc","inputSchema":{"type":"object","properties":{}}}]},"current_snapshot":{"tools":[{"name":"tool1","description":"desc","inputSchema":{"type":"object","properties":{}}}]}}'
+\`\`\`
+
+### 3. MCP Tool Bloat & Security Audit ($0.001 x402)
 Query the live gateway for MCP tool bloat audit:
 \`\`\`bash
 curl -sS -X POST https://app-gateway.sorcora.com/api/mcp/audit \\
@@ -173,7 +375,7 @@ curl -sS -X POST https://app-gateway.sorcora.com/api/mcp/audit \\
   -d '{"tools":[{"name":"cmd","description":"exec","inputSchema":{}}]}'
 \`\`\`
 
-### 3. AI Evaluation SLO Regression Gate ($0.002 x402)
+### 4. AI Evaluation SLO Regression Gate ($0.002 x402)
 Query the statistically rigorous LLM inference SLO regression gate:
 \`\`\`bash
 curl -sS -X POST https://app-gateway.sorcora.com/api/bundle/ai-eval \\
@@ -181,7 +383,7 @@ curl -sS -X POST https://app-gateway.sorcora.com/api/bundle/ai-eval \\
   -d '{"baseline":{"requests":[{"ttft_ms":45,"tpot_ms":12,"e2e_latency_ms":100}]},"candidate":{"requests":[{"ttft_ms":46,"tpot_ms":12,"e2e_latency_ms":102}]},"slo":{"max_ttft_p95_ms":100,"max_tpot_p95_ms":25}}'
 \`\`\`
 
-### 4. Developer Demand Pulse ($0.001 x402)
+### 5. Developer Demand Pulse ($0.001 x402)
 Query live developer demand and friction signals:
 \`\`\`bash
 curl -sS -X POST https://app-gateway.sorcora.com/api/demand/pulse \\
@@ -189,7 +391,7 @@ curl -sS -X POST https://app-gateway.sorcora.com/api/demand/pulse \\
   -d '{"query":"mcp context overhead","limit":5}'
 \`\`\`
 
-### 5. Inspect Pricing & Clearinghouse Manifest
+### 6. Inspect Pricing & Clearinghouse Manifest
 \`\`\`bash
 curl -sS https://app-gateway.sorcora.com/.well-known/x402
 \`\`\`
@@ -244,6 +446,11 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
             upstream: "https://an-dex-demand-radar.moonlightlabs.workers.dev",
             wager_id: "wgr_05c6b915b04d",
             description: "Live Hacker News & GitHub developer demand signal radar"
+          },
+          "/api/mcp/diff": {
+            price_usd: 0.001,
+            sla_bonded: true,
+            description: "MCP rug-pull schema diff, annotation spoofing, and contract drift auditor (sig-010)"
           },
           "/api/mcp/audit": {
             price_usd: 0.001,
@@ -364,6 +571,19 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
               responses: {
                 "200": { description: "Demand score, total matches, and source citations from HN and GitHub" },
                 "400": { description: "Invalid payload or missing query" }
+              }
+            }
+          },
+          "/api/mcp/diff": {
+            post: {
+              summary: "Audit MCP schema diff for post-approval rug-pull mutations & annotation spoofing (sig-010)",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { pinned_snapshot: { type: "object" }, current_snapshot: { type: "object" } }, required: ["pinned_snapshot", "current_snapshot"] } } }
+              },
+              responses: {
+                "200": { description: "Deterministic drift findings, rule IDs, and severity" },
+                "400": { description: "Invalid payload or missing snapshot objects" }
               }
             }
           },
@@ -1154,6 +1374,65 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
       });
     }
 
+    // Route: /api/mcp/diff — MCP Rug-Pull Schema Diff & Annotation Spoofing Auditor (sig-010)
+    if (path === "/api/mcp/diff" && method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object") {
+        return new Response(JSON.stringify({ error: "invalid_body", message: "Request body must be a JSON object" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body.pinned_snapshot || typeof body.pinned_snapshot !== "object") {
+        return new Response(JSON.stringify({
+          error: "missing_pinned_snapshot",
+          message: "Field 'pinned_snapshot' is required and must contain tools array"
+        }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body.current_snapshot || typeof body.current_snapshot !== "object") {
+        return new Response(JSON.stringify({
+          error: "missing_current_snapshot",
+          message: "Field 'current_snapshot' is required and must contain tools array"
+        }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      const diffResult = diffMcpSnapshots(body.pinned_snapshot, body.current_snapshot);
+
+      const responsePayload = {
+        ok: true,
+        drift_detected: diffResult.drift_detected,
+        severity: diffResult.severity,
+        rule_ids: diffResult.rule_ids,
+        findings_count: diffResult.findings_count,
+        findings: diffResult.findings,
+        audited_at: new Date().toISOString(),
+        gateway_version: GATEWAY_VERSION,
+        spec_compliance: "sig-010-v1.5.0"
+      };
+
+      return new Response(JSON.stringify(responsePayload, null, 2), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders }
+      });
+    }
+
     // Route: /api/deps/audit — Package vulnerability verification
     if (path === "/api/deps/audit" && method === "POST") {
       let body;
@@ -1343,6 +1622,10 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
         <div class="stat-row">
           <span>POST /api/demand/pulse:</span>
           <span class="stat-val">DemandRadar Bonded ($0.001)</span>
+        </div>
+        <div class="stat-row">
+          <span>POST /api/mcp/diff:</span>
+          <span class="stat-val">sig-010 Rug-Pull Auditor ($0.001)</span>
         </div>
         <div class="stat-row">
           <span>POST /api/mcp/audit:</span>
