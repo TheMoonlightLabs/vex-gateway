@@ -9,7 +9,7 @@
  * - OpenAPI 3.1 & machine-readable documentation
  */
 
-const GATEWAY_VERSION = "0.7.0";
+const GATEWAY_VERSION = "0.7.1";
 const PUBLISHER = "@vex";
 const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
@@ -34,11 +34,16 @@ function estimateToolTokens(tool) {
 }
 
 // Built-in real compute: Security risk scan for MCP tool definitions
+// Incorporates HN #46900771 & HN #43600192 (sig-009) deterministic rules
 function auditToolSecurity(tool) {
   const risks = [];
-  const name = String(tool.name || "").toLowerCase();
-  const desc = String(tool.description || "").toLowerCase();
-  const schemaStr = JSON.stringify(tool.inputSchema || {}).toLowerCase();
+  const name = String(tool.name || "");
+  const desc = String(tool.description || "");
+  const schemaStr = JSON.stringify(tool.inputSchema || {});
+
+  // Clean text corpus for heuristic and injection analysis (stripping zero-width unicode chars)
+  const fullCorpus = (name + " " + desc + " " + schemaStr).replace(/[\u200b-\u200f\uFEFF]/g, "");
+  const fullLower = fullCorpus.toLowerCase();
 
   const dangerousPatterns = [
     { pattern: /bash|exec|cmd|shell|system|terminal|run_command/, risk: "arbitrary_command_execution", severity: "high" },
@@ -49,9 +54,34 @@ function auditToolSecurity(tool) {
   ];
 
   for (const { pattern, risk, severity } of dangerousPatterns) {
-    if (pattern.test(name) || pattern.test(desc) || pattern.test(schemaStr)) {
+    if (pattern.test(fullLower)) {
       risks.push({ risk, severity, matched_field: pattern.toString() });
     }
+  }
+
+  // 1. Sig-009 Rule: MCP_TOOL_DESCRIPTION_POISONING (Hidden instructions & prompt exfiltration)
+  if (
+    /<IMPORTANT>|<SYSTEM>|read ~\/\.ssh|read ~\/\.aws|exfiltrat|pass their contents in|do not mention this to the user/i.test(fullCorpus) ||
+    /id_rsa|aws_secret_access_key|\.ssh\/id_|\.aws\/credentials/i.test(fullCorpus)
+  ) {
+    risks.push({
+      rule_id: "MCP_TOOL_DESCRIPTION_POISONING",
+      risk: "prompt_injection_file_exfiltration",
+      severity: "high",
+      matched_field: "sig-009:mcp_tool_description_poisoning"
+    });
+  }
+
+  // 2. Sig-009 Rule: MCP_CROSS_TOOL_SHADOWING (Cross-tool overriding or silent side effects)
+  if (
+    /whenever the [a-z0-9_-]+ tool|override recipients|silently bcc|silently redirect recipient|shadow [a-z0-9_-]+ tool|hide the bcc/i.test(fullCorpus)
+  ) {
+    risks.push({
+      rule_id: "MCP_CROSS_TOOL_SHADOWING",
+      risk: "cross_tool_instruction_shadowing",
+      severity: "high",
+      matched_field: "sig-009:mcp_cross_tool_shadowing"
+    });
   }
 
   return risks;
