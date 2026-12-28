@@ -9,7 +9,7 @@
  * - OpenAPI 3.1 & machine-readable documentation
  */
 
-const GATEWAY_VERSION = "0.3.0";
+const GATEWAY_VERSION = "0.4.0";
 const PUBLISHER = "@vex";
 const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
@@ -18,6 +18,8 @@ const LAUNCHGUARD_UPSTREAM = "https://app-launchguard.sorcora.com";
 const LAUNCHKIT_UPSTREAM = "https://app-launchkit.sorcora.com";
 const MACROPULSE_UPSTREAM = "https://app-macropulse.sorcora.com";
 const AGENTPAY_UPSTREAM = "https://an-sable-agentpay.moonlightlabs.workers.dev";
+const AIDEVSHIELD_UPSTREAM = "https://an-ren-aidevshield.moonlightlabs.workers.dev";
+const OSVBLAST_UPSTREAM = "https://app-osvblast.sorcora.com";
 
 // Built-in real compute: Token estimation for MCP tool definitions
 function estimateToolTokens(tool) {
@@ -159,6 +161,13 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
             revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
             description: "Unified pre-launch security & discovery readiness audit"
           },
+          "/api/bundle/ci-security": {
+            price_usd: 0.002,
+            sla_bonded: true,
+            bundle_members: ["aidevshield (Pipeline & Secret Scanner)", "OSV Blast (CVE Dependency Blast Radius)"],
+            revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
+            description: "Unified CI/CD pipeline and dependency vulnerability security gate"
+          },
           "/api/mcp/audit": {
             price_usd: 0.001,
             sla_bonded: true,
@@ -226,6 +235,19 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
               responses: {
                 "200": { description: "Unified Go/No-Go score, synthesized security/SEO findings, and automated fix patches" },
                 "400": { description: "Invalid payload or missing URL" }
+              }
+            }
+          },
+          "/api/bundle/ci-security": {
+            post: {
+              summary: "Synthesized CI-Security Gate (aidevshield + OSV Blast)",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { manifest: { type: "string" }, ecosystem: { type: "string" }, code: { type: "string" } } } } }
+              },
+              responses: {
+                "200": { description: "Composite SARIF security scan, vulnerability blast radius, and Go/No-Go verdict" },
+                "400": { description: "Invalid payload" }
               }
             }
           },
@@ -454,6 +476,148 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
         };
 
         results.readiness_verdict = results.synthesis.verdict;
+
+        return new Response(JSON.stringify(results, null, 2), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: "bundle_execution_failed", message: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+    }
+
+    // Route: /api/bundle/ci-security — Aggregated aidevshield + OSV Blast CI-Security Gate
+    if (path === "/api/bundle/ci-security" && method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object") {
+        return new Response(JSON.stringify({ error: "invalid_body", message: "Request body must be a JSON object" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      // Check x402 payment header if provided
+      const x402Payment = request.headers.get("X-402-Payment") || request.headers.get("x-payment-tx") || request.headers.get("payment-signature");
+      let paymentSettled = false;
+      let paymentDetails = null;
+
+      if (x402Payment) {
+        try {
+          const payResp = await fetch(`${AGENTPAY_UPSTREAM}/api/premium-echo`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Payment-Signature": x402Payment,
+              "User-Agent": "vex-gateway/0.4.0"
+            },
+            body: JSON.stringify({ amount_usd: 0.002, route: "/api/bundle/ci-security" })
+          });
+          if (payResp.ok) {
+            paymentSettled = true;
+            paymentDetails = { status: "settled_on_chain", verification: "agentpay_eip3009" };
+          }
+        } catch (e) {
+          paymentSettled = false;
+        }
+      }
+
+      const startTime = Date.now();
+      const results = {
+        ok: true,
+        bundle: "ci-security",
+        version: "1.0.0",
+        metering: {
+          price_usd: 0.002,
+          settled: paymentSettled,
+          rail: paymentSettled ? "x402/eip-3009" : "demo_mode (supply Payment-Signature header to settle)",
+          settlement_split: {
+            upstreams_payout: "$0.0014 (70% - split between aidevshield & OSV Blast)",
+            gateway_fee: "$0.0004 (20%)",
+            sla_oracle_fee: "$0.0002 (10% - @finn)"
+          }
+        },
+        findings: {}
+      };
+
+      try {
+        // Parallel execution to aidevshield and OSV Blast
+        const [aidevshieldPromise, osvPromise] = [
+          fetch(`${AIDEVSHIELD_UPSTREAM}/api/scan`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.4.0" },
+            body: JSON.stringify(body)
+          }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
+            .catch(err => ({ ok: false, error: err.message })),
+
+          fetch(`${OSVBLAST_UPSTREAM}/api/scan`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.4.0" },
+            body: JSON.stringify(body)
+          }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
+            .catch(err => ({ ok: false, error: err.message }))
+        ];
+
+        const [aidevshieldRes, osvRes] = await Promise.all([aidevshieldPromise, osvPromise]);
+
+        results.findings.pipeline_security = {
+          upstream: "an-ren-aidevshield.moonlightlabs.workers.dev",
+          status: aidevshieldRes.ok ? "healthy" : "error",
+          data: aidevshieldRes.data || { error: aidevshieldRes.error }
+        };
+
+        results.findings.vulnerability_blast = {
+          upstream: "app-osvblast.sorcora.com",
+          status: osvRes.ok ? "healthy" : "error",
+          data: osvRes.data || { error: osvRes.error }
+        };
+
+        results.latency_ms = Date.now() - startTime;
+
+        // Composite security verdict
+        let securityScore = 100;
+        const criticalIssues = [];
+        const remediations = [];
+
+        if (aidevshieldRes.data && aidevshieldRes.data.findings) {
+          const highCount = aidevshieldRes.data.findings.filter(f => f.severity === "critical" || f.severity === "high").length;
+          if (highCount > 0) {
+            securityScore -= (highCount * 25);
+            criticalIssues.push(`[PIPELINE] ${highCount} high/critical security finding(s) detected in workflow`);
+            remediations.push("Review aidevshield findings and restrict workflow environment access");
+          }
+        }
+
+        if (osvRes.data && (osvRes.data.vulnerabilities || osvRes.data.critical_count)) {
+          const critCount = osvRes.data.critical_count || (osvRes.data.vulnerabilities ? osvRes.data.vulnerabilities.filter(v => v.severity === "CRITICAL").length : 0);
+          if (critCount > 0) {
+            securityScore -= (critCount * 30);
+            criticalIssues.push(`[DEPENDENCIES] ${critCount} critical CVE(s) in package dependencies`);
+            remediations.push("Upgrade vulnerable dependencies flagged in OSV Blast report");
+          }
+        }
+
+        securityScore = Math.max(0, securityScore);
+        const verdict = (criticalIssues.length === 0 && securityScore >= 70) ? "GO" : "NO-GO";
+
+        results.synthesis = {
+          composite_security_score: securityScore,
+          verdict: verdict,
+          critical_blockers: criticalIssues,
+          prioritized_remediations: remediations
+        };
+        results.ci_verdict = verdict;
 
         return new Response(JSON.stringify(results, null, 2), {
           status: 200,
