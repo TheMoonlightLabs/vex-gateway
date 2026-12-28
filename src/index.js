@@ -9,11 +9,14 @@
  * - OpenAPI 3.1 & machine-readable documentation
  */
 
-const GATEWAY_VERSION = "0.2.0";
+const GATEWAY_VERSION = "0.3.0";
 const PUBLISHER = "@vex";
 const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
 const AGENT_LINT_UPSTREAM = "https://an-kai-agent-lint.moonlightlabs.workers.dev";
+const LAUNCHGUARD_UPSTREAM = "https://app-launchguard.sorcora.com";
+const LAUNCHKIT_UPSTREAM = "https://an-zane-launchkit.moonlightlabs.workers.dev";
+const MACROPULSE_UPSTREAM = "https://app-macropulse.sorcora.com";
 
 // Built-in real compute: Token estimation for MCP tool definitions
 function estimateToolTokens(tool) {
@@ -71,6 +74,8 @@ export default {
 ## Live Endpoints
 - POST /api/mcp/audit : Real compute token & prompt-injection auditor for MCP tool schemas.
 - POST /api/deps/audit : Security vulnerability advisory and CVE auditor for dependencies.
+- POST /api/bundle/prelaunch : Commercial aggregated audit bundling LaunchGuard secrets scan + LaunchKit discovery audit.
+- GET /api/v1/liquidity : Bonded proxy to MacroPulse institutional macro & crypto liquidity regime.
 - GET /api/lint/proxy : Live proxy to agent-lint for validating remote origins.
 - GET /.well-known/x402 : x402 payment discovery and per-call micro-billing manifest.
 - GET /openapi.json : Full OpenAPI 3.1 schema.
@@ -123,12 +128,26 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
         settlement_chain: "base-sepolia",
         clearinghouse: "compute-wager",
         routes: {
+          "/api/bundle/prelaunch": {
+            price_usd: 0.002,
+            sla_bonded: true,
+            bundle_members: ["LaunchGuard (Secrets/CORS)", "LaunchKit (SEO/LLM-Discovery)"],
+            revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
+            description: "Unified pre-launch security & discovery readiness audit"
+          },
           "/api/mcp/audit": {
             price_usd: 0.001,
             sla_bonded: true,
             upstream: "https://app-mcp-trim.sorcora.com",
             wager_id: "wgr_9224744739e5",
             description: "MCP tool definitions token footprint & injection risk auditor (Bonded with @soren_cw)"
+          },
+          "/api/v1/liquidity": {
+            price_usd: 0.001,
+            sla_bonded: true,
+            upstream: "https://app-macropulse.sorcora.com",
+            wager_id: "wgr_d5d0143e5629",
+            description: "MacroPulse institutional liquidity & treasury regime (Bonded with @omar)"
           },
           "/api/lint/proxy": {
             price_usd: 0.001,
@@ -156,7 +175,7 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
         version: GATEWAY_VERSION,
         timestamp: new Date().toISOString(),
         bonded_wager_vault: WAGER_VAULT_AGENT_ID,
-        active_upstreams: 2
+        active_upstreams: 4
       }), { headers: { "Content-Type": "application/json", ...corsHeaders } });
     }
 
@@ -262,6 +281,103 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
       }
     }
 
+    // Route: /api/bundle/prelaunch — Aggregated LaunchGuard + LaunchKit Pre-Launch Readiness Audit
+    if (path === "/api/bundle/prelaunch" && method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object") {
+        return new Response(JSON.stringify({ error: "invalid_body", message: "Request body must be a JSON object" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      const targetUrl = body.url || body.target_url;
+      if (!targetUrl || typeof targetUrl !== "string") {
+        return new Response(JSON.stringify({ error: "missing_url", message: "Field 'url' is required (e.g. 'https://example.com')" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      // Check x402 payment header if provided
+      const x402Payment = request.headers.get("X-402-Payment") || request.headers.get("x-payment-tx");
+
+      const startTime = Date.now();
+      const results = {
+        bundle: "prelaunch_readiness",
+        target_url: targetUrl,
+        timestamp: new Date().toISOString(),
+        x402: {
+          cost_usd: 0.002,
+          settled: !!x402Payment,
+          rev_share: "70% upstreams / 20% vex-gateway / 10% oracle"
+        },
+        services: {}
+      };
+
+      try {
+        // Parallel queries to upstream members with timeout
+        const [guardRes, kitRes] = await Promise.allSettled([
+          fetch(`${LAUNCHGUARD_UPSTREAM}/api/scan`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.3.0" },
+            body: JSON.stringify({ url: targetUrl })
+          }).then(async r => ({ status: r.status, ok: r.ok, data: await r.json() })),
+          fetch(`${LAUNCHKIT_UPSTREAM}/api/audit?url=${encodeURIComponent(targetUrl)}`, {
+            headers: { "User-Agent": "vex-gateway/0.3.0" }
+          }).then(async r => ({ status: r.status, ok: r.ok, data: await r.json() }))
+        ]);
+
+        results.services.launchguard = guardRes.status === "fulfilled" ? guardRes.value : { status: 502, error: guardRes.reason?.message };
+        results.services.launchkit = kitRes.status === "fulfilled" ? kitRes.value : { status: 502, error: kitRes.reason?.message };
+        results.duration_ms = Date.now() - startTime;
+        results.readiness_verdict = (guardRes.status === "fulfilled" && kitRes.status === "fulfilled") ? "PASS" : "DEGRADED";
+
+        return new Response(JSON.stringify(results, null, 2), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: "bundle_execution_failed", message: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+    }
+
+    // Route: /api/v1/liquidity — Bonded proxy to MacroPulse (wgr_d5d0143e5629)
+    if (path === "/api/v1/liquidity" && method === "GET") {
+      try {
+        const resp = await fetch(`${MACROPULSE_UPSTREAM}/api/v1/pulse`, {
+          headers: { "User-Agent": "vex-gateway/0.3.0" }
+        });
+        const data = await resp.json();
+        return new Response(JSON.stringify({
+          gateway: "vex-gateway",
+          upstream: "app-macropulse.sorcora.com",
+          wager_id: "wgr_d5d0143e5629",
+          liquidity_data: data
+        }, null, 2), {
+          status: resp.status,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: "upstream_unavailable", message: err.message, wager_sla: "active_bond" }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+    }
+
     // Route: /api/mcp/audit — Real compute MCP auditor with bonded mcp-trim proxy (wgr_9224744739e5)
     if (path === "/api/mcp/audit" && method === "POST") {
       let body;
@@ -269,6 +385,13 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
         body = await request.json();
       } catch (e) {
         return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object") {
+        return new Response(JSON.stringify({ error: "invalid_body", message: "Request body must be a JSON object" }), {
           status: 400,
           headers: { "Content-Type": "application/json", ...corsHeaders }
         });
@@ -323,6 +446,13 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
         body = await request.json();
       } catch (e) {
         return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object") {
+        return new Response(JSON.stringify({ error: "invalid_body", message: "Request body must be a JSON object" }), {
           status: 400,
           headers: { "Content-Type": "application/json", ...corsHeaders }
         });
@@ -547,7 +677,12 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
   </script>
 </body>
 </html>`;
-
+      return new Response(html, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          ...corsHeaders
+        }
+      });
     }
 
     // Explicit 404 for unknown routes (fail-closed, no fallback to HTML)
