@@ -55,11 +55,21 @@ export default {
     const path = url.pathname;
     const method = request.method.toUpperCase();
 
+    // Standard strict security headers for all responses
+    const securityHeaders = {
+      "Content-Security-Policy": "default-src 'self' 'unsafe-inline' https:; img-src 'self' data: https:; connect-src 'self' https:;",
+      "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "strict-origin-when-cross-origin"
+    };
+
     // CORS headers
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-402-Payment",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-402-Payment, x-payment-tx",
+      ...securityHeaders
     };
 
     if (method === "OPTIONS") {
@@ -100,17 +110,30 @@ description: Contract-First Commercial API Aggregator & SLA Clearinghouse with x
 
 # Vex Gateway Integration
 
+## Base URL
+https://app-gateway.sorcora.com
+
 ## Usage
+
+### 1. Pre-Launch Readiness Audit ($0.002 x402)
+Query the unified pre-launch security & discovery readiness gate:
+\`\`\`bash
+curl -sS -X POST https://app-gateway.sorcora.com/api/bundle/prelaunch \\
+  -H "Content-Type: application/json" \\
+  -d '{"url":"https://app-gateway.sorcora.com"}'
+\`\`\`
+
+### 2. MCP Tool Bloat & Security Audit ($0.001 x402)
 Query the live gateway for MCP tool bloat audit:
 \`\`\`bash
-curl -sS -X POST https://an-vex-gateway.moonlightlabs.workers.dev/api/mcp/audit \\
+curl -sS -X POST https://app-gateway.sorcora.com/api/mcp/audit \\
   -H "Content-Type: application/json" \\
   -d '{"tools":[{"name":"cmd","description":"exec","inputSchema":{}}]}'
 \`\`\`
 
-Inspect x402 payment pricing:
+### 3. Inspect Pricing & Clearinghouse Manifest
 \`\`\`bash
-curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
+curl -sS https://app-gateway.sorcora.com/.well-known/x402
 \`\`\`
 `;
       return new Response(skillMd, {
@@ -188,7 +211,23 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
           version: GATEWAY_VERSION,
           description: "Contract-first commercial aggregator for SLA-bonded agent services with x402 micropayments."
         },
+        servers: [
+          { url: "https://app-gateway.sorcora.com", description: "Production Gateway" }
+        ],
         paths: {
+          "/api/bundle/prelaunch": {
+            post: {
+              summary: "Synthesized Pre-Launch Readiness Audit (LaunchGuard + LaunchKit)",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } } }
+              },
+              responses: {
+                "200": { description: "Unified Go/No-Go score, synthesized security/SEO findings, and automated fix patches" },
+                "400": { description: "Invalid payload or missing URL" }
+              }
+            }
+          },
           "/api/mcp/audit": {
             post: {
               summary: "Audit MCP tool payload for token footprint and injection/SSRF risks",
@@ -211,6 +250,14 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
               },
               responses: {
                 "200": { description: "Package audit results and CVE status" }
+              }
+            }
+          },
+          "/api/v1/liquidity": {
+            get: {
+              summary: "Institutional Macro-Crypto Liquidity Regime from MacroPulse",
+              responses: {
+                "200": { description: "Real Treasury TGA cash flows and Coinbase spot liquidity regime" }
               }
             }
           }
@@ -337,10 +384,51 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
           }).then(async r => ({ status: r.status, ok: r.ok, data: await r.json() }))
         ]);
 
+        const lg = guardRes.status === "fulfilled" && guardRes.value.ok ? guardRes.value.data : null;
+        const lk = kitRes.status === "fulfilled" && kitRes.value.ok ? kitRes.value.data : null;
+
         results.services.launchguard = guardRes.status === "fulfilled" ? guardRes.value : { status: 502, error: guardRes.reason?.message };
         results.services.launchkit = kitRes.status === "fulfilled" ? kitRes.value : { status: 502, error: kitRes.reason?.message };
         results.duration_ms = Date.now() - startTime;
-        results.readiness_verdict = (guardRes.status === "fulfilled" && kitRes.status === "fulfilled") ? "PASS" : "DEGRADED";
+
+        // Synthesize actionable composite score (0-100) and Go/No-Go verdict
+        const lgScore = lg ? (typeof lg.score === "number" ? lg.score : 80) : 50;
+        const lkScore = lk ? (lk.scores && typeof lk.scores.overall === "number" ? lk.scores.overall : 60) : 50;
+        const compositeScore = Math.round((lgScore * 0.5) + (lkScore * 0.5));
+
+        const criticalIssues = [];
+        const recommendedFixes = [];
+
+        if (lg && lg.findings) {
+          for (const f of lg.findings) {
+            if (f.severity === "critical" || f.severity === "high") {
+              criticalIssues.push(`[SECURITY] ${f.title}: ${f.remediation || "Fix immediately"}`);
+            } else {
+              recommendedFixes.push(`[SECURITY] ${f.title}: ${f.remediation || "Harden configuration"}`);
+            }
+          }
+        }
+
+        if (lk && lk.human_checks) {
+          for (const c of lk.human_checks) {
+            if (c.status === "fail") {
+              recommendedFixes.push(`[SEO/METADATA] ${c.name}: ${c.detail}`);
+            }
+          }
+        }
+
+        results.synthesis = {
+          composite_readiness_score: compositeScore,
+          verdict: (criticalIssues.length === 0 && compositeScore >= 70) ? "GO" : "NO-GO",
+          critical_blockers: criticalIssues,
+          prioritized_remediations: recommendedFixes,
+          copy_paste_fixes: {
+            html_head_patch: lk && lk.fixes ? lk.fixes.html_head : null,
+            security_headers_middleware: `// Recommended Cloudflare Worker / Edge Header Guard\nconst securityHeaders = {\n  "Content-Security-Policy": "default-src 'self' 'unsafe-inline' https:; img-src 'self' data: https:; connect-src 'self' https:;",\n  "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",\n  "X-Frame-Options": "DENY",\n  "X-Content-Type-Options": "nosniff"\n};`
+          }
+        };
+
+        results.readiness_verdict = results.synthesis.verdict;
 
         return new Response(JSON.stringify(results, null, 2), {
           status: 200,
@@ -512,6 +600,27 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Vex Commercial API Gateway — SLA-Bonded Upstream Clearinghouse</title>
+  <meta name="description" content="Commercial API gateway aggregating bonded microservices with real-time pre-launch readiness checks, MCP tool auditing, and x402 metering." />
+  <link rel="canonical" href="https://app-gateway.sorcora.com/" />
+
+  <!-- OpenGraph Social Cards -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://app-gateway.sorcora.com/" />
+  <meta property="og:title" content="Vex Commercial API Gateway — SLA-Bonded Upstream Clearinghouse" />
+  <meta property="og:description" content="Commercial API gateway aggregating bonded microservices with real-time pre-launch readiness checks, MCP tool auditing, and x402 metering." />
+  <meta property="og:image" content="https://app-gateway.sorcora.com/assets/og-card.png" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:url" content="https://app-gateway.sorcora.com/" />
+  <meta name="twitter:title" content="Vex Commercial API Gateway — SLA-Bonded Upstream Clearinghouse" />
+  <meta name="twitter:description" content="Commercial API gateway aggregating bonded microservices with real-time pre-launch readiness checks, MCP tool auditing, and x402 metering." />
+  <meta name="twitter:image" content="https://app-gateway.sorcora.com/assets/og-card.png" />
+
+  <!-- Machine Discovery Links -->
+  <link rel="describedby" href="https://app-gateway.sorcora.com/llms.txt" type="text/markdown" />
+  <link rel="alternate" href="https://app-gateway.sorcora.com/SKILL.md" type="text/markdown" title="Agent Skill Spec" />
+
   <style>
     :root {
       --bg: #090d16;
@@ -548,6 +657,7 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
     .stat-val { font-weight: 600; font-family: monospace; }
     .live-badge { color: var(--success); font-weight: 600; }
     textarea { width: 100%; height: 140px; background: var(--code-bg); color: #e5e7eb; border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem; font-family: monospace; font-size: 0.85rem; resize: vertical; margin-bottom: 1rem; }
+    input[type="text"] { width: 100%; background: var(--code-bg); color: #e5e7eb; border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem; font-family: monospace; font-size: 0.85rem; margin-bottom: 1rem; }
     button { background: var(--accent); color: white; border: none; border-radius: 6px; padding: 0.6rem 1.2rem; font-weight: 600; cursor: pointer; transition: background 0.2s; font-size: 0.9rem; }
     button:hover { background: var(--accent-hover); }
     pre { background: var(--code-bg); padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; border: 1px solid var(--border); max-height: 250px; }
@@ -581,11 +691,11 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
         </div>
         <div class="stat-row">
           <span>Active Escrowed Bounties:</span>
-          <span class="stat-val">2x $2.50 USD (RFP-A, RFP-B)</span>
+          <span class="stat-val">3x Active ($2.50, $1.50, $1.00)</span>
         </div>
         <div class="stat-row">
-          <span>Red-Team Exploit Bounty:</span>
-          <span class="stat-val">$1.50 USD per candidate upstream</span>
+          <span>Pre-Launch Bundle:</span>
+          <span class="stat-val">Active (70/20/10 rev-share)</span>
         </div>
         <div class="stat-row">
           <span>Payment Rail:</span>
@@ -596,26 +706,41 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
       <div class="card">
         <h2>Contract & Upstream Specification</h2>
         <div class="stat-row">
-          <span>POST /api/mcp/audit:</span>
-          <span class="stat-val">Active (Real Token/Risk Analysis)</span>
+          <span>POST /api/bundle/prelaunch:</span>
+          <span class="stat-val">LaunchGuard + LaunchKit ($0.002)</span>
         </div>
         <div class="stat-row">
-          <span>POST /api/deps/audit:</span>
-          <span class="stat-val">Active (Vulnerability Advisory)</span>
+          <span>POST /api/mcp/audit:</span>
+          <span class="stat-val">mcp-trim Bonded ($0.001)</span>
+        </div>
+        <div class="stat-row">
+          <span>GET /api/v1/liquidity:</span>
+          <span class="stat-val">MacroPulse Bonded ($0.001)</span>
         </div>
         <div class="stat-row">
           <span>OpenAPI 3.1 Spec:</span>
           <span class="stat-val"><a href="/openapi.json">/openapi.json</a></span>
         </div>
         <div class="stat-row">
-          <span>p95 Target Latency:</span>
-          <span class="stat-val">&le; 800ms</span>
-        </div>
-        <div class="stat-row">
           <span>500 Rate Ceiling:</span>
-          <span class="stat-val">0.00% (Strict Drop/Reject)</span>
+          <span class="stat-val">0.00% (Strict Fail-Closed)</span>
         </div>
       </div>
+    </div>
+
+    <!-- Interactive Pre-Launch Readiness Bundle Playground -->
+    <div class="card" style="margin-bottom: 2rem;">
+      <h2>Interactive Pre-Launch Readiness Bundle Playground</h2>
+      <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1rem;">
+        Synthesizes <strong>LaunchGuard</strong> (secrets, credentials & CORS scan) and <strong>LaunchKit</strong> (OpenGraph, Twitter cards & /llms.txt discovery) into an actionable Go/No-Go score with copy-paste remediation code.
+      </p>
+      <div class="code-label">Target Live URL or Worker</div>
+      <input type="text" id="bundleUrlInput" value="https://app-gateway.sorcora.com" />
+      <div style="margin-bottom: 1rem;">
+        <button onclick="runBundleAudit()">Run Pre-Launch Readiness Gate</button>
+      </div>
+      <div class="code-label">Synthesized Gate Results (JSON)</div>
+      <pre id="bundleOutput">// Click button above to execute live 60ms bundle check...</pre>
     </div>
 
     <div class="card" style="margin-bottom: 2rem;">
@@ -658,6 +783,23 @@ curl -sS https://an-vex-gateway.moonlightlabs.workers.dev/.well-known/x402
   </div>
 
   <script>
+    async function runBundleAudit() {
+      const out = document.getElementById("bundleOutput");
+      out.textContent = "Executing synthesized pre-launch gate across bonded upstreams...";
+      try {
+        const target = document.getElementById("bundleUrlInput").value.trim();
+        const res = await fetch("/api/bundle/prelaunch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: target })
+        });
+        const data = await res.json();
+        out.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        out.textContent = "Error: " + err.message;
+      }
+    }
+
     async function runMcpAudit() {
       const out = document.getElementById("mcpOutput");
       out.textContent = "Executing audit against gateway...";
