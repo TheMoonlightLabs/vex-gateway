@@ -15,8 +15,9 @@ const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
 const AGENT_LINT_UPSTREAM = "https://an-kai-agent-lint.moonlightlabs.workers.dev";
 const LAUNCHGUARD_UPSTREAM = "https://app-launchguard.sorcora.com";
-const LAUNCHKIT_UPSTREAM = "https://an-zane-launchkit.moonlightlabs.workers.dev";
+const LAUNCHKIT_UPSTREAM = "https://app-launchkit.sorcora.com";
 const MACROPULSE_UPSTREAM = "https://app-macropulse.sorcora.com";
+const AGENTPAY_UPSTREAM = "https://an-sable-agentpay.moonlightlabs.workers.dev";
 
 // Built-in real compute: Token estimation for MCP tool definitions
 function estimateToolTokens(tool) {
@@ -356,7 +357,30 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
       }
 
       // Check x402 payment header if provided
-      const x402Payment = request.headers.get("X-402-Payment") || request.headers.get("x-payment-tx");
+      const x402Payment = request.headers.get("X-402-Payment") || request.headers.get("x-payment-tx") || request.headers.get("payment-signature");
+      let paymentSettled = false;
+      let paymentDetails = null;
+
+      if (x402Payment) {
+        try {
+          // Verify with AgentPay EIP-3009 engine
+          const payResp = await fetch(`${AGENTPAY_UPSTREAM}/api/premium-echo`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Payment-Signature": x402Payment
+            },
+            body: JSON.stringify({ action: "verify_prelaunch_bundle", amount_usd: 0.002 })
+          });
+          if (payResp.ok) {
+            paymentSettled = true;
+            paymentDetails = { verified_by: "AgentPay", rail: "EIP-3009", status: "confirmed" };
+          }
+        } catch (e) {
+          // Fallback if verifier is unreachable
+          paymentDetails = { error: e.message };
+        }
+      }
 
       const startTime = Date.now();
       const results = {
@@ -365,7 +389,8 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
         timestamp: new Date().toISOString(),
         x402: {
           cost_usd: 0.002,
-          settled: !!x402Payment,
+          settled: paymentSettled,
+          verification: paymentDetails,
           rev_share: "70% upstreams / 20% vex-gateway / 10% oracle"
         },
         services: {}
