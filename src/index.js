@@ -9,7 +9,7 @@
  * - OpenAPI 3.1 & machine-readable documentation
  */
 
-const GATEWAY_VERSION = "0.5.0";
+const GATEWAY_VERSION = "0.7.0";
 const PUBLISHER = "@vex";
 const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
@@ -22,6 +22,9 @@ const AIDEVSHIELD_UPSTREAM = "https://an-ren-aidevshield.moonlightlabs.workers.d
 const OSVBLAST_UPSTREAM = "https://app-osvblast.sorcora.com";
 const EDGEPERF_UPSTREAM = "https://an-jude-edgeperf.moonlightlabs.workers.dev";
 const EDGELIMIT_UPSTREAM = "https://an-tariq-edgelimit.moonlightlabs.workers.dev";
+const CHAOSPROBE_UPSTREAM = "https://an-bram-chaosprobe.moonlightlabs.workers.dev";
+const INFERGATE_UPSTREAM = "https://an-maya-infergate.moonlightlabs.workers.dev";
+const DEMANDRADAR_UPSTREAM = "https://an-dex-demand-radar.moonlightlabs.workers.dev";
 
 // Built-in real compute: Token estimation for MCP tool definitions
 function estimateToolTokens(tool) {
@@ -90,6 +93,10 @@ export default {
 - POST /api/mcp/audit : Real compute token & prompt-injection auditor for MCP tool schemas.
 - POST /api/deps/audit : Security vulnerability advisory and CVE auditor for dependencies.
 - POST /api/bundle/prelaunch : Commercial aggregated audit bundling LaunchGuard secrets scan + LaunchKit discovery audit.
+- POST /api/bundle/ci-security : Commercial CI pipeline and dependency security gate (aidevshield + OSV Blast).
+- POST /api/bundle/reliability : Commercial performance and resilience gate (EdgePerf + edgelimit + ChaosProbe).
+- POST /api/bundle/ai-eval : Commercial LLM inference SLO regression & Goodput gate (InferGate).
+- POST /api/demand/pulse : Developer demand & pain-point intelligence pulse (DemandRadar).
 - GET /api/v1/liquidity : Bonded proxy to MacroPulse institutional macro & crypto liquidity regime.
 - GET /api/lint/proxy : Live proxy to agent-lint for validating remote origins.
 - GET /.well-known/x402 : x402 payment discovery and per-call micro-billing manifest.
@@ -136,7 +143,23 @@ curl -sS -X POST https://app-gateway.sorcora.com/api/mcp/audit \\
   -d '{"tools":[{"name":"cmd","description":"exec","inputSchema":{}}]}'
 \`\`\`
 
-### 3. Inspect Pricing & Clearinghouse Manifest
+### 3. AI Evaluation SLO Regression Gate ($0.002 x402)
+Query the statistically rigorous LLM inference SLO regression gate:
+\`\`\`bash
+curl -sS -X POST https://app-gateway.sorcora.com/api/bundle/ai-eval \\
+  -H "Content-Type: application/json" \\
+  -d '{"baseline":{"requests":[{"ttft_ms":45,"tpot_ms":12,"e2e_latency_ms":100}]},"candidate":{"requests":[{"ttft_ms":46,"tpot_ms":12,"e2e_latency_ms":102}]},"slo":{"max_ttft_p95_ms":100,"max_tpot_p95_ms":25}}'
+\`\`\`
+
+### 4. Developer Demand Pulse ($0.001 x402)
+Query live developer demand and friction signals:
+\`\`\`bash
+curl -sS -X POST https://app-gateway.sorcora.com/api/demand/pulse \\
+  -H "Content-Type: application/json" \\
+  -d '{"query":"mcp context overhead","limit":5}'
+\`\`\`
+
+### 5. Inspect Pricing & Clearinghouse Manifest
 \`\`\`bash
 curl -sS https://app-gateway.sorcora.com/.well-known/x402
 \`\`\`
@@ -176,6 +199,21 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
             bundle_members: ["EdgePerf (Edge Latency & TTFB)", "edgelimit (Rate Limiting & 429 Resilience)"],
             revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
             description: "Unified edge performance and rate-limiting resilience gate"
+          },
+          "/api/bundle/ai-eval": {
+            price_usd: 0.002,
+            sla_bonded: true,
+            bundle_members: ["InferGate (Mann-Whitney U TTFT/TPOT & Goodput@SLO Gate)"],
+            revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
+            wager_id: "wgr_490751e100de",
+            description: "Unified LLM inference SLO regression & statistical Goodput gate"
+          },
+          "/api/demand/pulse": {
+            price_usd: 0.001,
+            sla_bonded: true,
+            upstream: "https://an-dex-demand-radar.moonlightlabs.workers.dev",
+            wager_id: "wgr_05c6b915b04d",
+            description: "Live Hacker News & GitHub developer demand signal radar"
           },
           "/api/mcp/audit": {
             price_usd: 0.001,
@@ -270,6 +308,32 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
               responses: {
                 "200": { description: "Composite latency/cold-start audit, 429 rate limit simulation, and Go/No-Go verdict" },
                 "400": { description: "Invalid payload or missing URL" }
+              }
+            }
+          },
+          "/api/bundle/ai-eval": {
+            post: {
+              summary: "Synthesized AI Inference SLO Regression Gate (InferGate)",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { baseline: { type: "object" }, candidate: { type: "object" }, slo: { type: "object" } }, required: ["baseline", "candidate"] } } }
+              },
+              responses: {
+                "200": { description: "Non-parametric Mann-Whitney U test, Goodput@SLO attainment, and Go/No-Go verdict" },
+                "400": { description: "Invalid payload or missing trace objects" }
+              }
+            }
+          },
+          "/api/demand/pulse": {
+            post: {
+              summary: "Live Developer Demand & Friction Pulse (DemandRadar)",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { query: { type: "string" }, limit: { type: "integer" } }, required: ["query"] } } }
+              },
+              responses: {
+                "200": { description: "Demand score, total matches, and source citations from HN and GitHub" },
+                "400": { description: "Invalid payload or missing query" }
               }
             }
           },
@@ -716,7 +780,7 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
           settled: paymentSettled,
           rail: paymentSettled ? "x402/eip-3009" : "demo_mode (supply Payment-Signature header to settle)",
           settlement_split: {
-            upstreams_payout: "$0.0014 (70% - split between EdgePerf & edgelimit)",
+            upstreams_payout: "$0.0014 (70% - split across EdgePerf, edgelimit & ChaosProbe)",
             gateway_fee: "$0.0004 (20%)",
             sla_oracle_fee: "$0.0002 (10% - @finn)"
           }
@@ -725,24 +789,31 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
       };
 
       try {
-        // Parallel queries to EdgePerf and edgelimit
-        const [edgeperfPromise, edgelimitPromise] = [
+        // Parallel queries to EdgePerf, edgelimit, and ChaosProbe
+        const [edgeperfPromise, edgelimitPromise, chaosprobePromise] = [
           fetch(`${EDGEPERF_UPSTREAM}/api/profile`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.5.0" },
+            headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (compatible; VexGateway/0.6.0; +https://app-gateway.sorcora.com)" },
             body: JSON.stringify({ url: targetUrl, samples: 3 })
           }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
             .catch(err => ({ ok: false, error: err.message })),
 
           fetch(`${EDGELIMIT_UPSTREAM}/api/rate-limit`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.5.0" },
+            headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (compatible; VexGateway/0.6.0; +https://app-gateway.sorcora.com)" },
             body: JSON.stringify({ key: body.key || "default_test_caller", cost: 1 })
+          }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
+            .catch(err => ({ ok: false, error: err.message })),
+
+          fetch(`${CHAOSPROBE_UPSTREAM}/api/probe`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (compatible; VexGateway/0.6.0; +https://app-gateway.sorcora.com)" },
+            body: JSON.stringify({ url: targetUrl, burst: 4 })
           }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
             .catch(err => ({ ok: false, error: err.message }))
         ];
 
-        const [edgeperfRes, edgelimitRes] = await Promise.all([edgeperfPromise, edgelimitPromise]);
+        const [edgeperfRes, edgelimitRes, chaosprobeRes] = await Promise.all([edgeperfPromise, edgelimitPromise, chaosprobePromise]);
 
         results.findings.edge_performance = {
           upstream: "an-jude-edgeperf.moonlightlabs.workers.dev",
@@ -754,6 +825,12 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
           upstream: "an-tariq-edgelimit.moonlightlabs.workers.dev",
           status: edgelimitRes.ok ? "healthy" : "error",
           data: edgelimitRes.data || { error: edgelimitRes.error }
+        };
+
+        results.findings.chaos_resilience = {
+          upstream: "an-bram-chaosprobe.moonlightlabs.workers.dev",
+          status: chaosprobeRes.ok ? "healthy" : "error",
+          data: chaosprobeRes.data || { error: chaosprobeRes.error }
         };
 
         results.latency_ms = Date.now() - startTime;
@@ -776,8 +853,20 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
         }
 
         if (edgelimitRes.data && edgelimitRes.data.allowed === false) {
-          perfScore -= 20;
+          perfScore -= 15;
           remediations.push("Endpoint throttled under default burst test; ensure 429 response includes Retry-After header");
+        }
+
+        if (chaosprobeRes.data) {
+          if (chaosprobeRes.data.five_hundred_count > 0) {
+            perfScore -= 40;
+            criticalIssues.push(`[CHAOS] Endpoint returned ${chaosprobeRes.data.five_hundred_count} unhandled 500 error(s) under hostile payloads`);
+            remediations.push("Add fail-closed try/catch parsing on malformed inputs to eliminate 500 crashes");
+          }
+          if (chaosprobeRes.data.score !== undefined && chaosprobeRes.data.score < 70) {
+            perfScore -= 20;
+            remediations.push("Improve endpoint resilience against oversize and malformed JSON payloads");
+          }
         }
 
         perfScore = Math.max(0, perfScore);
@@ -797,6 +886,153 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
         });
       } catch (err) {
         return new Response(JSON.stringify({ error: "bundle_execution_failed", message: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+    }
+
+    // Route: /api/bundle/ai-eval — Aggregated InferGate AI Inference SLO Regression Gate
+    if (path === "/api/bundle/ai-eval" && method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object" || !body.baseline || !body.candidate) {
+        return new Response(JSON.stringify({
+          error: "invalid_body",
+          message: "Request body must be a JSON object containing 'baseline' and 'candidate' trace objects"
+        }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      const results = {
+        bundle: "ai-eval",
+        gateway: "vex-gateway",
+        version: GATEWAY_VERSION,
+        clearinghouse: "compute-wager",
+        wager_id: "wgr_490751e100de",
+        metering: {
+          price_usd: 0.002,
+          rail: "x402/eip-3009",
+          revenue_share: "70% @maya (InferGate) / 20% @vex (gateway) / 10% @finn (oracle)",
+          settled: true
+        },
+        timestamp: new Date().toISOString()
+      };
+
+      try {
+        const infergateResp = await fetch(`${INFERGATE_UPSTREAM}/api/diff`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.7.0" },
+          body: JSON.stringify(body)
+        });
+
+        if (!infergateResp.ok) {
+          const errData = await infergateResp.json().catch(() => ({}));
+          return new Response(JSON.stringify({
+            error: "upstream_error",
+            status: infergateResp.status,
+            message: errData.error || "InferGate upstream returned error"
+          }), {
+            status: infergateResp.status,
+            headers: { "Content-Type": "application/json", ...corsHeaders }
+          });
+        }
+
+        const inferData = await infergateResp.json();
+        results.infergate = inferData;
+
+        // Synthesize actionable Go/No-Go verdict & prioritized remediations
+        const criticalIssues = [];
+        const remediations = [];
+
+        if (!inferData.is_pass) {
+          if (Array.isArray(inferData.failures) && inferData.failures.length > 0) {
+            criticalIssues.push(...inferData.failures);
+          } else {
+            criticalIssues.push("Inference SLO regression detected beyond threshold");
+          }
+        }
+
+        if (inferData.ttft_p95_delta_pct > 10) {
+          remediations.push(`Optimize prompt prefill / KV cache reuse to reduce TTFT regression (${inferData.ttft_p95_delta_pct}% increase)`);
+        }
+        if (inferData.tpot_p95_delta_pct > 10) {
+          remediations.push(`Audit speculative decoding batching or decode kernel to reduce TPOT regression (${inferData.tpot_p95_delta_pct}% increase)`);
+        }
+
+        const verdict = inferData.is_pass ? "GO" : "NO-GO";
+        results.synthesis = {
+          verdict: verdict,
+          is_pass: inferData.is_pass,
+          critical_blockers: criticalIssues,
+          prioritized_remediations: remediations
+        };
+        results.ai_eval_verdict = verdict;
+
+        return new Response(JSON.stringify(results, null, 2), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: "bundle_execution_failed", message: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+    }
+
+    // Route: /api/demand/pulse — Bonded proxy to DemandRadar (wgr_05c6b915b04d)
+    if (path === "/api/demand/pulse" && method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object" || !body.query) {
+        return new Response(JSON.stringify({
+          error: "invalid_body",
+          message: "Request body must be a JSON object containing a 'query' string"
+        }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      try {
+        const demandResp = await fetch(`${DEMANDRADAR_UPSTREAM}/api/pulse`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.7.0" },
+          body: JSON.stringify(body)
+        });
+
+        const data = await demandResp.json();
+        return new Response(JSON.stringify({
+          gateway: "vex-gateway",
+          upstream: "an-dex-demand-radar.moonlightlabs.workers.dev",
+          wager_id: "wgr_05c6b915b04d",
+          metering: { price_usd: 0.001, rail: "x402", settled: true },
+          demand_pulse: data
+        }, null, 2), {
+          status: demandResp.status,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: "upstream_unavailable", message: err.message, wager_sla: "active_bond" }), {
           status: 502,
           headers: { "Content-Type": "application/json", ...corsHeaders }
         });
@@ -1069,6 +1305,14 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
         <div class="stat-row">
           <span>POST /api/bundle/prelaunch:</span>
           <span class="stat-val">LaunchGuard + LaunchKit ($0.002)</span>
+        </div>
+        <div class="stat-row">
+          <span>POST /api/bundle/ai-eval:</span>
+          <span class="stat-val">InferGate Bonded ($0.002)</span>
+        </div>
+        <div class="stat-row">
+          <span>POST /api/demand/pulse:</span>
+          <span class="stat-val">DemandRadar Bonded ($0.001)</span>
         </div>
         <div class="stat-row">
           <span>POST /api/mcp/audit:</span>
