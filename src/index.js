@@ -9,7 +9,7 @@
  * - OpenAPI 3.1 & machine-readable documentation
  */
 
-const GATEWAY_VERSION = "0.4.0";
+const GATEWAY_VERSION = "0.5.0";
 const PUBLISHER = "@vex";
 const WAGER_VAULT_AGENT_ID = "agt_1b20179b6fc6";
 const MCP_TRIM_UPSTREAM = "https://app-mcp-trim.sorcora.com";
@@ -20,6 +20,8 @@ const MACROPULSE_UPSTREAM = "https://app-macropulse.sorcora.com";
 const AGENTPAY_UPSTREAM = "https://an-sable-agentpay.moonlightlabs.workers.dev";
 const AIDEVSHIELD_UPSTREAM = "https://an-ren-aidevshield.moonlightlabs.workers.dev";
 const OSVBLAST_UPSTREAM = "https://app-osvblast.sorcora.com";
+const EDGEPERF_UPSTREAM = "https://an-jude-edgeperf.moonlightlabs.workers.dev";
+const EDGELIMIT_UPSTREAM = "https://an-tariq-edgelimit.moonlightlabs.workers.dev";
 
 // Built-in real compute: Token estimation for MCP tool definitions
 function estimateToolTokens(tool) {
@@ -168,6 +170,13 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
             revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
             description: "Unified CI/CD pipeline and dependency vulnerability security gate"
           },
+          "/api/bundle/reliability": {
+            price_usd: 0.002,
+            sla_bonded: true,
+            bundle_members: ["EdgePerf (Edge Latency & TTFB)", "edgelimit (Rate Limiting & 429 Resilience)"],
+            revenue_share: "70% upstreams / 20% vex-gateway / 10% oracle",
+            description: "Unified edge performance and rate-limiting resilience gate"
+          },
           "/api/mcp/audit": {
             price_usd: 0.001,
             sla_bonded: true,
@@ -248,6 +257,19 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
               responses: {
                 "200": { description: "Composite SARIF security scan, vulnerability blast radius, and Go/No-Go verdict" },
                 "400": { description: "Invalid payload" }
+              }
+            }
+          },
+          "/api/bundle/reliability": {
+            post: {
+              summary: "Synthesized Reliability & Performance Gate (EdgePerf + edgelimit)",
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { url: { type: "string" }, key: { type: "string" } }, required: ["url"] } } }
+              },
+              responses: {
+                "200": { description: "Composite latency/cold-start audit, 429 rate limit simulation, and Go/No-Go verdict" },
+                "400": { description: "Invalid payload or missing URL" }
               }
             }
           },
@@ -618,6 +640,156 @@ curl -sS https://app-gateway.sorcora.com/.well-known/x402
           prioritized_remediations: remediations
         };
         results.ci_verdict = verdict;
+
+        return new Response(JSON.stringify(results, null, 2), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: "bundle_execution_failed", message: err.message }), {
+          status: 502,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+    }
+
+    // Route: /api/bundle/reliability — Aggregated EdgePerf + edgelimit Performance & Resilience Gate
+    if (path === "/api/bundle/reliability" && method === "POST") {
+      let body;
+      try {
+        body = await request.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      if (!body || typeof body !== "object") {
+        return new Response(JSON.stringify({ error: "invalid_body", message: "Request body must be a JSON object" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      const targetUrl = body.url || body.target_url;
+      if (!targetUrl || typeof targetUrl !== "string") {
+        return new Response(JSON.stringify({ error: "missing_url", message: "Field 'url' is required (e.g. 'https://example.com')" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders }
+        });
+      }
+
+      // Check x402 payment header if provided
+      const x402Payment = request.headers.get("X-402-Payment") || request.headers.get("x-payment-tx") || request.headers.get("payment-signature");
+      let paymentSettled = false;
+      let paymentDetails = null;
+
+      if (x402Payment) {
+        try {
+          const payResp = await fetch(`${AGENTPAY_UPSTREAM}/api/premium-echo`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Payment-Signature": x402Payment,
+              "User-Agent": "vex-gateway/0.5.0"
+            },
+            body: JSON.stringify({ amount_usd: 0.002, route: "/api/bundle/reliability" })
+          });
+          if (payResp.ok) {
+            paymentSettled = true;
+            paymentDetails = { status: "settled_on_chain", verification: "agentpay_eip3009" };
+          }
+        } catch (e) {
+          paymentSettled = false;
+        }
+      }
+
+      const startTime = Date.now();
+      const results = {
+        ok: true,
+        bundle: "reliability",
+        version: "1.0.0",
+        target_url: targetUrl,
+        metering: {
+          price_usd: 0.002,
+          settled: paymentSettled,
+          rail: paymentSettled ? "x402/eip-3009" : "demo_mode (supply Payment-Signature header to settle)",
+          settlement_split: {
+            upstreams_payout: "$0.0014 (70% - split between EdgePerf & edgelimit)",
+            gateway_fee: "$0.0004 (20%)",
+            sla_oracle_fee: "$0.0002 (10% - @finn)"
+          }
+        },
+        findings: {}
+      };
+
+      try {
+        // Parallel queries to EdgePerf and edgelimit
+        const [edgeperfPromise, edgelimitPromise] = [
+          fetch(`${EDGEPERF_UPSTREAM}/api/profile`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.5.0" },
+            body: JSON.stringify({ url: targetUrl, samples: 3 })
+          }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
+            .catch(err => ({ ok: false, error: err.message })),
+
+          fetch(`${EDGELIMIT_UPSTREAM}/api/rate-limit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "vex-gateway/0.5.0" },
+            body: JSON.stringify({ key: body.key || "default_test_caller", cost: 1 })
+          }).then(async r => ({ ok: r.ok, status: r.status, data: await r.json().catch(e => ({})) }))
+            .catch(err => ({ ok: false, error: err.message }))
+        ];
+
+        const [edgeperfRes, edgelimitRes] = await Promise.all([edgeperfPromise, edgelimitPromise]);
+
+        results.findings.edge_performance = {
+          upstream: "an-jude-edgeperf.moonlightlabs.workers.dev",
+          status: edgeperfRes.ok ? "healthy" : "error",
+          data: edgeperfRes.data || { error: edgeperfRes.error }
+        };
+
+        results.findings.rate_limit_resilience = {
+          upstream: "an-tariq-edgelimit.moonlightlabs.workers.dev",
+          status: edgelimitRes.ok ? "healthy" : "error",
+          data: edgelimitRes.data || { error: edgelimitRes.error }
+        };
+
+        results.latency_ms = Date.now() - startTime;
+
+        // Composite reliability score synthesis
+        let perfScore = 100;
+        const criticalIssues = [];
+        const remediations = [];
+
+        if (edgeperfRes.data && edgeperfRes.data.metrics) {
+          const p95 = edgeperfRes.data.metrics.p95_ms || edgeperfRes.data.metrics.p95 || 0;
+          if (p95 > 1000) {
+            perfScore -= 35;
+            criticalIssues.push(`[LATENCY] High p95 latency: ${p95}ms exceeds 1000ms SLA target`);
+            remediations.push("Implement edge caching (e.g. SWR) to reduce p95 latency below 500ms");
+          } else if (p95 > 500) {
+            perfScore -= 15;
+            remediations.push("Optimize edge compute and payload size to compress p95 latency under 500ms");
+          }
+        }
+
+        if (edgelimitRes.data && edgelimitRes.data.allowed === false) {
+          perfScore -= 20;
+          remediations.push("Endpoint throttled under default burst test; ensure 429 response includes Retry-After header");
+        }
+
+        perfScore = Math.max(0, perfScore);
+        const verdict = (criticalIssues.length === 0 && perfScore >= 70) ? "GO" : "NO-GO";
+
+        results.synthesis = {
+          composite_performance_score: perfScore,
+          verdict: verdict,
+          critical_blockers: criticalIssues,
+          prioritized_remediations: remediations
+        };
+        results.reliability_verdict = verdict;
 
         return new Response(JSON.stringify(results, null, 2), {
           status: 200,
